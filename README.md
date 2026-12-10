@@ -56,8 +56,33 @@ everything is, so a technician only types the garage server's address:
 
 Set the URLs with `FREEBEAMER_PUBLIC_AUTH_URL`, `…_ACCOUNTS_URL`,
 `…_GARAGE_URL`, `…_VEHICLES_URL` and `…_RELAY_URL` (or the `--public-*-url`
-flags). Unset ones are left out. Phase 7 adds the server's federation
-identity to this document.
+flags). Unset ones are left out.
+
+### Federation identity
+
+For vehicle history transfers with other garages' servers, the document also
+carries this server's identity:
+
+```json
+{"server_url": "https://shop.example.com/garage", "garage_name": "Bavaria Tuning",
+ "federation_api": "https://shop.example.com/vehicles", "transfers": "accepting",
+ "keys": [{"id": "66687aadf862bd77", "ed25519_public_key": "…"}]}
+```
+
+- **Key:** the vehicles service holds the private key and signs calls to
+  other servers. Create it with `freebeamer-vehicles federation-key create`,
+  then give the printed public key to this service as
+  `FREEBEAMER_FEDERATION_PUBLIC_KEY`.
+- **Garage:** `FREEBEAMER_FEDERATION_GARAGE_ID` names the one garage this
+  deployment federates for. Its name and its `incoming_transfers_enabled`
+  setting (`accepting` or `disabled`) are published.
+- **Requirements:** both values need the public garage and vehicles URLs.
+  `server_url` is the public garage URL, which is how other servers name
+  this one.
+- **Freshness:** with federation on, the document is cached for at most 60
+  seconds. The vehicles service enforces the setting itself in any case.
+
+See the vehicles README for how transfers work.
 
 ## Creating a garage
 
