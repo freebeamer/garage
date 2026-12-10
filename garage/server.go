@@ -29,6 +29,8 @@ type Config struct {
 	InternalToken string
 	// Services are published at /.well-known/freebeamer.
 	Services Services
+	// Federation, if set, publishes the server's identity there too.
+	Federation *Federation
 }
 
 type Server struct {
@@ -38,6 +40,7 @@ type Server struct {
 	mux           *http.ServeMux
 	internal      *http.ServeMux
 	services      Services
+	federation    *Federation
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -47,8 +50,11 @@ func NewServer(cfg Config) (*Server, error) {
 	if err := cfg.Services.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.Federation.validate(cfg.Services); err != nil {
+		return nil, err
+	}
 	s := &Server{store: cfg.Store, verifier: cfg.Verifier, internalToken: cfg.InternalToken,
-		mux: http.NewServeMux(), internal: http.NewServeMux(), services: cfg.Services}
+		mux: http.NewServeMux(), internal: http.NewServeMux(), services: cfg.Services, federation: cfg.Federation}
 	m := s.mux
 	m.HandleFunc("GET /healthz", s.healthz)
 	m.HandleFunc("GET /.well-known/freebeamer", s.discovery)

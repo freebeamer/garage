@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,6 +34,7 @@ Usage:
                           [--accounts-jwks-url URL] [--internal-token TOKEN]
                           [--public-auth-url URL] [--public-accounts-url URL] [--public-garage-url URL]
                           [--public-vehicles-url URL] [--public-relay-url URL]
+                          [--federation-public-key BASE64 --federation-garage-id ID]
   freebeamer-garage migrate [--database-url URL]
   freebeamer-garage garage create --name NAME --owner-id TUNER_ID [--address TEXT] [--phone TEXT]
                                   [--database-url URL] [--accounts-internal-url URL] [--internal-token TOKEN]
@@ -47,6 +50,11 @@ accounts service's internal API.
 …_VEHICLES_URL and …_RELAY_URL. They are published at GET /.well-known/freebeamer
 so the desktop and phone apps need only this server's address.
 --accounts-internal-url defaults to $FREEBEAMER_ACCOUNTS_INTERNAL_URL, then http://freebeamer-accounts:8081.
+--federation-public-key ($FREEBEAMER_FEDERATION_PUBLIC_KEY, as printed by
+freebeamer-vehicles federation-key create) and --federation-garage-id
+($FREEBEAMER_FEDERATION_GARAGE_ID) publish this server's identity for vehicle
+history transfers with other garages; they need --public-garage-url and
+--public-vehicles-url.
 `
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -110,8 +118,19 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	set.StringVar(&services.Garage, "public-garage-url", services.Garage, "public URL of this service")
 	set.StringVar(&services.Vehicles, "public-vehicles-url", services.Vehicles, "public URL of vehicles")
 	set.StringVar(&services.Relay, "public-relay-url", services.Relay, "public URL of the relay")
+	fedKey := set.String("federation-public-key", os.Getenv("FREEBEAMER_FEDERATION_PUBLIC_KEY"), "server key for history transfers (base64)")
+	fedGarage := set.String("federation-garage-id", os.Getenv("FREEBEAMER_FEDERATION_GARAGE_ID"), "the garage this server federates for")
 	if err := set.Parse(args); err != nil {
 		return err
+	}
+	var federation *garage.Federation
+	if *fedKey != "" || *fedGarage != "" {
+		pub, kerr := base64.StdEncoding.DecodeString(strings.TrimSpace(*fedKey))
+		gid, gerr := uuid.Parse(*fedGarage)
+		if kerr != nil || len(pub) != ed25519.PublicKeySize || gerr != nil {
+			return errors.New("--federation-public-key (a base64 Ed25519 public key) and --federation-garage-id go together")
+		}
+		federation = &garage.Federation{GarageID: gid, PublicKey: pub}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -120,11 +139,14 @@ func serve(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer pool.Close()
-	server, err := garage.NewServer(garage.Config{Store: store, Verifier: token.NewRemoteVerifier(*jwksURL), InternalToken: *internalToken, Services: services})
+	server, err := garage.NewServer(garage.Config{Store: store, Verifier: token.NewRemoteVerifier(*jwksURL), InternalToken: *internalToken, Services: services, Federation: federation})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "freebeamer-garage: listening on %s (tokens from %s)\n", *addr, *jwksURL)
+	if federation != nil {
+		fmt.Fprintf(stdout, "freebeamer-garage: publishing federation key %s for garage %s\n", garage.KeyID(federation.PublicKey), federation.GarageID)
+	}
 	if *internalToken != "" {
 		fmt.Fprintf(stdout, "freebeamer-garage: internal API on %s\n", *internalAddr)
 	}

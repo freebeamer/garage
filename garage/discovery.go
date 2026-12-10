@@ -1,11 +1,19 @@
 package garage
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // DiscoveryVersion is the version of the /.well-known/freebeamer document.
@@ -22,11 +30,52 @@ type Services struct {
 	Relay    string `json:"relay,omitempty"`
 }
 
-// Discovery is the /.well-known/freebeamer document. Phase 7 adds the
-// server's federation identity to it.
+// Federation is this server's identity towards other garages' servers,
+// for vehicle history transfers. The vehicles service holds the private
+// key; this publishes the public half.
+type Federation struct {
+	// GarageID is the garage this deployment federates for: its name
+	// and incoming-transfers setting are published.
+	GarageID  uuid.UUID
+	PublicKey ed25519.PublicKey
+}
+
+// KeyID names a server key: the first 16 hex digits of the SHA-256 of
+// the raw public key, as the vehicles service derives it.
+func KeyID(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:8])
+}
+
+// Discovery is the /.well-known/freebeamer document. With federation on
+// it also carries the server's identity.
 type Discovery struct {
 	Version  int      `json:"freebeamer"`
 	Services Services `json:"services"`
+
+	ServerURL     string         `json:"server_url,omitempty"`
+	GarageName    string         `json:"garage_name,omitempty"`
+	FederationAPI string         `json:"federation_api,omitempty"`
+	Transfers     string         `json:"transfers,omitempty"` // accepting | disabled
+	Keys          []DiscoveryKey `json:"keys,omitempty"`
+}
+
+type DiscoveryKey struct {
+	ID        string `json:"id"`
+	PublicKey string `json:"ed25519_public_key"`
+}
+
+func (f *Federation) validate(s Services) error {
+	if f == nil {
+		return nil
+	}
+	if f.GarageID == uuid.Nil || len(f.PublicKey) != ed25519.PublicKeySize {
+		return errors.New("garage: federation needs a garage ID and a 32-byte Ed25519 public key")
+	}
+	if s.Garage == "" || s.Vehicles == "" {
+		return errors.New("garage: federation needs the public garage and vehicles URLs")
+	}
+	return nil
 }
 
 // Validate checks every set URL is an absolute http(s) URL without
@@ -49,8 +98,29 @@ func (s *Services) Validate() error {
 }
 
 func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
+	doc := Discovery{Version: DiscoveryVersion, Services: s.services}
+	maxAge := 300
+	if f := s.federation; f != nil {
+		// Peers read whether transfers are accepted from here; keep it
+		// fresh. The vehicles service enforces the setting regardless.
+		maxAge = 60
+		g, gerr := s.store.Garage(r.Context(), f.GarageID)
+		st, serr := s.store.Settings(r.Context(), f.GarageID)
+		if err := errors.Join(gerr, serr); err != nil {
+			log.Printf("garage: discovery: federated garage: %v", err)
+			w.Header().Set("Cache-Control", "no-store")
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "")
+			return
+		}
+		doc.ServerURL, doc.GarageName, doc.FederationAPI = s.services.Garage, g.Name, s.services.Vehicles
+		doc.Transfers = "disabled"
+		if st.IncomingTransfersEnabled {
+			doc.Transfers = "accepting"
+		}
+		doc.Keys = []DiscoveryKey{{ID: KeyID(f.PublicKey), PublicKey: base64.StdEncoding.EncodeToString(f.PublicKey)}}
+	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAge))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(Discovery{Version: DiscoveryVersion, Services: s.services})
+	json.NewEncoder(w).Encode(doc)
 }
