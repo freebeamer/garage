@@ -2,11 +2,16 @@
 
 The garage itself: its details, its settings (with a change log), and the
 phones and adapters it has paired. Phase 2 of
-[the services plan](../core/docs/vehicle-garage-accounts-services-plan.md).
+[the services plan](https://github.com/freebeamer/core/blob/main/docs/vehicle-garage-accounts-services-plan.md).
 
-People and rights are not here; they live in
-[accounts](../accounts/README.md). Every request carries an accounts access
-token, which this service verifies with the keys accounts publishes. All data
+> [!WARNING]
+> Experimental software.
+
+People sign in at [auth](https://github.com/freebeamer/auth); their garage
+memberships and rights live in [accounts](https://github.com/freebeamer/accounts).
+Every request here carries an accounts access token (obtained by exchanging
+an auth session at accounts' `POST /v1/tokens`), which this service verifies
+with the keys accounts publishes. All data
 is scoped to the garage named in that token: public URLs contain no garage
 ID, so a member of one garage can't address another garage's data.
 
@@ -39,17 +44,18 @@ network, with `Authorization: Bearer $FREEBEAMER_INTERNAL_TOKEN`:
 
 ## Creating a garage
 
-Garages are created by the operator with the CLI. The owner must already
-have an account; the garage service asks accounts (internal API) to make
-them its first owner. If that fails, no garage is created.
+Garages are created by the operator with the CLI. Create the owner at auth
+first; it prints their tuner ID. The garage service then asks accounts
+(internal API) to make that tuner the first owner. If that fails, no garage
+is created.
 
 ```sh
-docker exec -i freebeamer-accounts /app/freebeamer-accounts account create --email owner@example.com --name "Owner" <<< 'a-long-password'
-docker exec freebeamer-garage /app/freebeamer-garage garage create --name "Bavaria Tuning" --owner-email owner@example.com
+docker exec freebeamer-auth /app/freebeamer-auth tuner create --username otto --db /data/freebeamer-auth.sqlite   # prints "tuner id: …"
+docker exec freebeamer-garage /app/freebeamer-garage garage create --name "Bavaria Tuning" --owner-id <tuner id>
 ```
 
-The owner can then log in at accounts and manage members, settings and
-devices.
+The owner can then sign in (auth login, then accounts `POST /v1/tokens`) and
+manage members, settings and devices.
 
 ## Running
 
@@ -62,9 +68,7 @@ cp .env.example .env      # same values as accounts/deploy/.env
 docker compose up -d --build
 ```
 
-The service listens on `127.0.0.1:8097`. The image is built from the
-workspace root, because it needs the `accounts` module, which isn't
-published yet (see the `replace` in `go.mod`).
+The service listens on `127.0.0.1:8097`.
 
 ## Tests
 
@@ -72,6 +76,12 @@ published yet (see the `replace` in `go.mod`).
 FREEBEAMER_GARAGE_TEST_DATABASE_URL=postgres://… go test ./...
 ```
 
-Without the variable the database tests skip. `TestWithAccountsService` runs
-the real accounts service next to garage: it creates a garage through the
-internal API, logs in, and uses the token here.
+Without the variable the database tests skip. `TestWithAuthAndAccounts` runs
+the real auth and accounts services next to garage: it creates a garage
+through the accounts internal API, signs in at auth, exchanges the session at
+accounts, and uses the access token here. CI runs everything against a
+PostgreSQL service container.
+
+## License
+
+[MIT](LICENSE).

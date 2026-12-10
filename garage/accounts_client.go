@@ -23,10 +23,11 @@ func NewAccountsClient(baseURL, token string) *AccountsClient {
 	return &AccountsClient{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, Client: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// MakeOwner makes the account with this email the first owner of the
-// garage and returns its account ID.
-func (c *AccountsClient) MakeOwner(ctx context.Context, garageID uuid.UUID, email string) (uuid.UUID, error) {
-	body, _ := json.Marshal(map[string]string{"email": email})
+// MakeOwner makes the person with this auth tuner ID the first owner of
+// the garage and returns their account ID. They don't need to have
+// signed in yet.
+func (c *AccountsClient) MakeOwner(ctx context.Context, garageID, tunerID uuid.UUID) (uuid.UUID, error) {
+	body, _ := json.Marshal(map[string]uuid.UUID{"account_id": tunerID})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/internal/v1/garages/"+garageID.String()+"/owner", bytes.NewReader(body))
 	if err != nil {
 		return uuid.Nil, err
@@ -46,8 +47,8 @@ func (c *AccountsClient) MakeOwner(ctx context.Context, garageID uuid.UUID, emai
 	switch resp.StatusCode {
 	case http.StatusCreated:
 		return out.AccountID, nil
-	case http.StatusNotFound:
-		return uuid.Nil, fmt.Errorf("accounts: no active account with email %q; create it first", email)
+	case http.StatusConflict:
+		return uuid.Nil, fmt.Errorf("accounts: garage %s already has members", garageID)
 	case http.StatusUnauthorized:
 		return uuid.Nil, fmt.Errorf("accounts: internal token rejected")
 	default:
