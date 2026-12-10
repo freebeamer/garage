@@ -28,6 +28,7 @@ ID, so a member of one garage can't address another garage's data.
 | `POST /v1/garage/devices` | `devices.pair` | `{relay_client_id, label, kind: phone\|adapter}`. A relay client can belong to one garage at a time (`409 device_in_use`). |
 | `PATCH /v1/garage/devices/{id}` | `devices.pair` | `{label}` |
 | `DELETE /v1/garage/devices/{id}` | `devices.pair` | Retire. The record is kept as history; the relay client can be paired again. |
+| `GET /.well-known/freebeamer` | none | Where this deployment's services are (see below) |
 | `GET /healthz` | none | Checks the database |
 
 Rights are read from the access token, so a role change applies here within
@@ -41,6 +42,22 @@ network, with `Authorization: Bearer $FREEBEAMER_INTERNAL_TOKEN`:
 | Method and path | Purpose |
 |---|---|
 | `GET /internal/v1/garages/{garage}/settings` | For the vehicles service, which caches it for up to 30 seconds |
+
+## Service discovery
+
+`GET /.well-known/freebeamer` tells the desktop and phone apps where
+everything is, so a technician only types the garage server's address:
+
+```json
+{"freebeamer": 1, "services": {"auth": "https://shop.example.com/auth",
+  "accounts": "https://shop.example.com/accounts", "garage": "https://shop.example.com/garage",
+  "vehicles": "https://shop.example.com/vehicles", "relay": "https://relay.shop.example.com"}}
+```
+
+Set the URLs with `FREEBEAMER_PUBLIC_AUTH_URL`, `…_ACCOUNTS_URL`,
+`…_GARAGE_URL`, `…_VEHICLES_URL` and `…_RELAY_URL` (or the `--public-*-url`
+flags). Unset ones are left out. Phase 7 adds the server's federation
+identity to this document.
 
 ## Creating a garage
 

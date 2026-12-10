@@ -27,6 +27,8 @@ type Config struct {
 	// InternalToken authorizes the service-to-service API on its own
 	// listener. Empty disables it.
 	InternalToken string
+	// Services are published at /.well-known/freebeamer.
+	Services Services
 }
 
 type Server struct {
@@ -35,16 +37,21 @@ type Server struct {
 	internalToken string
 	mux           *http.ServeMux
 	internal      *http.ServeMux
+	services      Services
 }
 
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Store == nil || cfg.Verifier == nil {
 		return nil, errors.New("garage: store and verifier are required")
 	}
+	if err := cfg.Services.Validate(); err != nil {
+		return nil, err
+	}
 	s := &Server{store: cfg.Store, verifier: cfg.Verifier, internalToken: cfg.InternalToken,
-		mux: http.NewServeMux(), internal: http.NewServeMux()}
+		mux: http.NewServeMux(), internal: http.NewServeMux(), services: cfg.Services}
 	m := s.mux
 	m.HandleFunc("GET /healthz", s.healthz)
+	m.HandleFunc("GET /.well-known/freebeamer", s.discovery)
 	m.HandleFunc("GET /v1/garage", s.member("", s.getGarage))
 	m.HandleFunc("PUT /v1/garage", s.member("garage.manage", s.updateGarage))
 	m.HandleFunc("GET /v1/garage/settings", s.member("", s.getSettings))

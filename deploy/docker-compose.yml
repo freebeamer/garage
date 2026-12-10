@@ -15,6 +15,12 @@ services:
       FREEBEAMER_ACCOUNTS_INTERNAL_URL: http://freebeamer-accounts:8081
       # Internal API on :8081, reachable only on the freebeamer network.
       FREEBEAMER_INTERNAL_TOKEN: ${FREEBEAMER_INTERNAL_TOKEN}
+      # Published at /.well-known/freebeamer for the desktop and phone apps.
+      FREEBEAMER_PUBLIC_AUTH_URL: ${FREEBEAMER_PUBLIC_AUTH_URL:-}
+      FREEBEAMER_PUBLIC_ACCOUNTS_URL: ${FREEBEAMER_PUBLIC_ACCOUNTS_URL:-}
+      FREEBEAMER_PUBLIC_GARAGE_URL: ${FREEBEAMER_PUBLIC_GARAGE_URL:-}
+      FREEBEAMER_PUBLIC_VEHICLES_URL: ${FREEBEAMER_PUBLIC_VEHICLES_URL:-}
+      FREEBEAMER_PUBLIC_RELAY_URL: ${FREEBEAMER_PUBLIC_RELAY_URL:-}
     networks:
       - freebeamer
     ports:
