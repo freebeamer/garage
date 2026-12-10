@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/freebeamer/accounts/accounts"
 	"github.com/freebeamer/accounts/pkg/token"
+	"github.com/freebeamer/auth/auth"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -360,65 +362,82 @@ func TestHTTPInternalSettings(t *testing.T) {
 	}
 }
 
-// TestWithAccountsService runs the real accounts service: create an
-// account, create a garage through the accounts internal API, log in,
-// and use the access token at the garage service, which verifies it with
-// the keys accounts publishes.
-func TestWithAccountsService(t *testing.T) {
+// TestWithAuthAndAccounts runs the real auth and accounts services next
+// to garage: create a tuner at auth, create a garage (accounts makes the
+// tuner its owner through the internal API), sign in at auth, exchange
+// the session at accounts, and use the access token here, which garage
+// verifies with the keys accounts publishes.
+func TestWithAuthAndAccounts(t *testing.T) {
 	garageStore := testStore(t)
 	accountsPool := testPool(t)
 	ctx := context.Background()
-	if err := accounts.Migrate(ctx, accountsPool); err != nil {
-		t.Fatal(err)
-	}
-	accountsStore := accounts.NewStore(accountsPool)
-	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	acctServer, err := accounts.NewServer(accounts.Config{Store: accountsStore, Signer: token.NewSigner(key), InternalToken: "internal-secret"})
+
+	authStore, err := auth.NewSQLiteStore(filepath.Join(t.TempDir(), "auth.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	acctPublic := httptest.NewServer(acctServer.Handler())
-	defer acctPublic.Close()
-	acctInternal := httptest.NewServer(acctServer.InternalHandler())
-	defer acctInternal.Close()
-
-	hash, _ := accounts.HashPassword("a-long-password-1")
-	if _, err := accountsStore.CreateAccount(ctx, "owner@g.example", "Otto", hash); err != nil {
+	defer authStore.Close()
+	authSrv := httptest.NewServer(auth.NewServer("", auth.Config{Store: authStore}).Handler())
+	defer authSrv.Close()
+	tuner := uuid.New()
+	if _, err := auth.CreateTunerWithPassword(ctx, authStore, tuner.String(), "otto", "a-long-password-1"); err != nil {
 		t.Fatal(err)
 	}
-	client := NewAccountsClient(acctInternal.URL, "internal-secret")
-	if _, err := garageStore.CreateGarage(ctx, GarageDetails{Name: "Nobody's"}, func(id uuid.UUID) (uuid.UUID, error) {
-		return client.MakeOwner(ctx, id, "ghost@g.example")
-	}); err == nil || !strings.Contains(err.Error(), "create it first") {
-		t.Fatalf("unknown owner: %v", err)
+
+	if err := accounts.Migrate(ctx, accountsPool); err != nil {
+		t.Fatal(err)
 	}
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	acct, err := accounts.NewServer(accounts.Config{Store: accounts.NewStore(accountsPool), Auth: accounts.NewAuthClient(authSrv.URL),
+		Signer: token.NewSigner(key), InternalToken: "internal-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acctPublic := httptest.NewServer(acct.Handler())
+	defer acctPublic.Close()
+	acctInternal := httptest.NewServer(acct.InternalHandler())
+	defer acctInternal.Close()
+
+	client := NewAccountsClient(acctInternal.URL, "internal-secret")
 	g, err := garageStore.CreateGarage(ctx, GarageDetails{Name: "Bavaria Tuning"}, func(id uuid.UUID) (uuid.UUID, error) {
-		return client.MakeOwner(ctx, id, "owner@g.example")
+		return client.MakeOwner(ctx, id, tuner)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewAccountsClient(acctInternal.URL, "wrong").MakeOwner(ctx, uuid.New(), "owner@g.example"); err == nil {
+	if _, err := client.MakeOwner(ctx, g.ID, uuid.New()); err == nil || !strings.Contains(err.Error(), "already has members") {
+		t.Fatalf("second owner bootstrap: %v", err)
+	}
+	if _, err := NewAccountsClient(acctInternal.URL, "wrong").MakeOwner(ctx, uuid.New(), tuner); err == nil {
 		t.Fatal("wrong internal token accepted")
 	}
 
-	var login struct {
+	var session struct {
+		SessionToken string `json:"session_token"`
+	}
+	if code := do(t, authSrv.URL, "POST", "/v1/login", "", map[string]string{"username": "otto", "password": "a-long-password-1"}, &session); code != 200 {
+		t.Fatalf("auth login: %d", code)
+	}
+	var exchanged struct {
 		AccessToken string    `json:"access_token"`
 		GarageID    uuid.UUID `json:"garage_id"`
 	}
-	if code := do(t, acctPublic.URL, "POST", "/v1/auth/login", "", map[string]string{"email": "owner@g.example", "password": "a-long-password-1"}, &login); code != 200 || login.GarageID != g.ID {
-		t.Fatalf("login: %d %+v", code, login)
+	if code := do(t, acctPublic.URL, "POST", "/v1/tokens", session.SessionToken, nil, &exchanged); code != 200 || exchanged.GarageID != g.ID {
+		t.Fatalf("exchange: %d %+v", code, exchanged)
 	}
 
 	garageServer, _ := NewServer(Config{Store: garageStore, Verifier: token.NewRemoteVerifier(acctPublic.URL + "/.well-known/jwks.json")})
 	garagePublic := httptest.NewServer(garageServer.Handler())
 	defer garagePublic.Close()
-	if code := do(t, garagePublic.URL, "PUT", "/v1/garage/settings", login.AccessToken, map[string]bool{"incoming_transfers_enabled": false}, nil); code != 200 {
+	if code := do(t, garagePublic.URL, "GET", "/v1/garage", session.SessionToken, nil, nil); code != 401 {
+		t.Fatalf("garage accepted a raw auth session: %d", code)
+	}
+	if code := do(t, garagePublic.URL, "PUT", "/v1/garage/settings", exchanged.AccessToken, map[string]bool{"incoming_transfers_enabled": false}, nil); code != 200 {
 		t.Fatalf("owner disables transfers: %d", code)
 	}
 	var audit struct{ Entries []AuditEntry }
-	do(t, garagePublic.URL, "GET", "/v1/garage/settings/audit", login.AccessToken, nil, &audit)
-	if len(audit.Entries) != 1 || audit.Entries[0].ChangedByName != "Otto" {
+	do(t, garagePublic.URL, "GET", "/v1/garage/settings/audit", exchanged.AccessToken, nil, &audit)
+	if len(audit.Entries) != 1 || audit.Entries[0].ChangedByName != "otto" || audit.Entries[0].ChangedBy != tuner {
 		t.Fatalf("audit: %+v", audit)
 	}
 }

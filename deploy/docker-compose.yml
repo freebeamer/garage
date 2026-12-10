@@ -5,8 +5,8 @@
 services:
   freebeamer-garage:
     build:
-      context: ../..
-      dockerfile: garage/deploy/Dockerfile
+      context: ..
+      dockerfile: deploy/Dockerfile
     container_name: freebeamer-garage
     restart: unless-stopped
     environment:

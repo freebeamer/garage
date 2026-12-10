@@ -31,11 +31,12 @@ Usage:
   freebeamer-garage serve [--addr HOST:PORT] [--internal-addr HOST:PORT] [--database-url URL]
                           [--accounts-jwks-url URL] [--internal-token TOKEN]
   freebeamer-garage migrate [--database-url URL]
-  freebeamer-garage garage create --name NAME --owner-email EMAIL [--address TEXT] [--phone TEXT]
+  freebeamer-garage garage create --name NAME --owner-id TUNER_ID [--address TEXT] [--phone TEXT]
                                   [--database-url URL] [--accounts-internal-url URL] [--internal-token TOKEN]
 
-garage create makes the (existing) account with --owner-email the garage's
-first owner, through the accounts service's internal API.
+garage create makes the person with --owner-id (their auth tuner ID, printed
+by freebeamer-auth tuner create) the garage's first owner, through the
+accounts service's internal API.
 
 --database-url defaults to $FREEBEAMER_GARAGE_DATABASE_URL.
 --internal-token defaults to $FREEBEAMER_INTERNAL_TOKEN.
@@ -136,7 +137,7 @@ func createGarage(args []string, stdout, stderr io.Writer) error {
 	set := flag.NewFlagSet("garage create", flag.ContinueOnError)
 	set.SetOutput(stderr)
 	name := set.String("name", "", "garage name")
-	ownerEmail := set.String("owner-email", "", "email of the existing account that will own the garage")
+	ownerID := set.String("owner-id", "", "auth tuner ID of the person who will own the garage")
 	address := set.String("address", "", "postal address")
 	phone := set.String("phone", "", "phone number")
 	dbURL := set.String("database-url", os.Getenv("FREEBEAMER_GARAGE_DATABASE_URL"), "PostgreSQL connection URL")
@@ -145,8 +146,12 @@ func createGarage(args []string, stdout, stderr io.Writer) error {
 	if err := set.Parse(args); err != nil {
 		return err
 	}
-	if *ownerEmail == "" || *internalToken == "" {
-		return errors.New("garage create: --owner-email and --internal-token (or $FREEBEAMER_INTERNAL_TOKEN) are required")
+	owner, err := uuid.Parse(*ownerID)
+	if err != nil {
+		return fmt.Errorf("garage create: --owner-id must be the owner's auth tuner ID: %w", err)
+	}
+	if *internalToken == "" {
+		return errors.New("garage create: --internal-token or $FREEBEAMER_INTERNAL_TOKEN is required")
 	}
 	ctx := context.Background()
 	pool, store, err := openStore(ctx, *dbURL)
@@ -156,11 +161,11 @@ func createGarage(args []string, stdout, stderr io.Writer) error {
 	defer pool.Close()
 	accounts := garage.NewAccountsClient(*accountsURL, *internalToken)
 	g, err := store.CreateGarage(ctx, garage.GarageDetails{Name: *name, Address: *address, Phone: *phone}, func(id uuid.UUID) (uuid.UUID, error) {
-		return accounts.MakeOwner(ctx, id, *ownerEmail)
+		return accounts.MakeOwner(ctx, id, owner)
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "created garage %s (%s); %s is its owner\n", g.ID, g.Name, *ownerEmail)
+	fmt.Fprintf(stdout, "created garage %s (%s); tuner %s is its owner\n", g.ID, g.Name, owner)
 	return nil
 }
