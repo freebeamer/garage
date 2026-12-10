@@ -66,9 +66,21 @@ func TestFederatedDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	oldPub, oldKey, _ := ed25519.GenerateKey(rand.Reader)
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	sig := ed25519.Sign(oldKey, []byte("freebeamer-key-endorsement-v1\n"+KeyID(pub)+"\n"+pubB64))
+	endorsements, err := ParseEndorsements(" " + KeyID(pub) + ":" + pubB64 + ":" + KeyID(oldPub) + ":" + base64.StdEncoding.EncodeToString(sig) + " ,")
+	if err != nil || len(endorsements) != 1 {
+		t.Fatalf("endorsements: %v", err)
+	}
+	for _, bad := range []string{"x", KeyID(pub) + ":" + pubB64 + ":" + KeyID(oldPub), "0000000000000000:" + pubB64 + ":" + KeyID(oldPub) + ":" + base64.StdEncoding.EncodeToString(sig)} {
+		if _, err := ParseEndorsements(bad); err == nil {
+			t.Errorf("accepted endorsement %q", bad)
+		}
+	}
 	services := Services{Garage: "https://shop.example.com", Vehicles: "https://shop.example.com/vehicles"}
 	server, err := NewServer(Config{Store: s, Verifier: localVerifier{token.NewVerifier()}, Services: services,
-		Federation: &Federation{GarageID: g.ID, PublicKey: pub}})
+		Federation: &Federation{GarageID: g.ID, PublicKey: pub, Endorsements: endorsements}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +98,8 @@ func TestFederatedDiscovery(t *testing.T) {
 	}
 	d, resp := get()
 	if d.ServerURL != "https://shop.example.com" || d.GarageName != "Sofia Tuning" || d.FederationAPI != "https://shop.example.com/vehicles" ||
-		d.Transfers != "accepting" || len(d.Keys) != 1 || d.Keys[0].ID != KeyID(pub) || d.Keys[0].PublicKey != base64.StdEncoding.EncodeToString(pub) {
+		d.Transfers != "accepting" || len(d.Keys) != 1 || d.Keys[0].ID != KeyID(pub) || d.Keys[0].PublicKey != base64.StdEncoding.EncodeToString(pub) ||
+		len(d.Endorsements) != 1 || d.Endorsements[0] != endorsements[0] {
 		t.Fatalf("document: %+v", d)
 	}
 	if resp.Header.Get("Cache-Control") != "public, max-age=60" {

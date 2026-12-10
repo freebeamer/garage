@@ -79,6 +79,12 @@ carries this server's identity:
 - **Requirements:** both values need the public garage and vehicles URLs.
   `server_url` is the public garage URL, which is how other servers name
   this one.
+- **Key rotation:** after `freebeamer-vehicles federation-key rotate`, set
+  the new public key and add the printed endorsement to
+  `FREEBEAMER_FEDERATION_KEY_ENDORSEMENTS`. This list is comma-separated;
+  keep the earlier entries. The endorsements are published as
+  `endorsements`, and other servers follow them from the key they pinned
+  without a manager's help.
 - **Freshness:** with federation on, the document is cached for at most 60
   seconds. The vehicles service enforces the setting itself in any case.
 
