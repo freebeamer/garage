@@ -1,0 +1,166 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/freebeamer/accounts/pkg/token"
+	"github.com/freebeamer/garage/garage"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+const usage = `freebeamer-garage: FreeBeamer garages, settings and paired devices
+
+Usage:
+  freebeamer-garage serve [--addr HOST:PORT] [--internal-addr HOST:PORT] [--database-url URL]
+                          [--accounts-jwks-url URL] [--internal-token TOKEN]
+  freebeamer-garage migrate [--database-url URL]
+  freebeamer-garage garage create --name NAME --owner-email EMAIL [--address TEXT] [--phone TEXT]
+                                  [--database-url URL] [--accounts-internal-url URL] [--internal-token TOKEN]
+
+garage create makes the (existing) account with --owner-email the garage's
+first owner, through the accounts service's internal API.
+
+--database-url defaults to $FREEBEAMER_GARAGE_DATABASE_URL.
+--internal-token defaults to $FREEBEAMER_INTERNAL_TOKEN.
+--accounts-jwks-url defaults to $FREEBEAMER_ACCOUNTS_JWKS_URL, then http://freebeamer-accounts:8080/.well-known/jwks.json.
+--accounts-internal-url defaults to $FREEBEAMER_ACCOUNTS_INTERNAL_URL, then http://freebeamer-accounts:8081.
+`
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) >= 2 && args[0] == "garage" && args[1] == "create" {
+		return createGarage(args[2:], stdout, stderr)
+	}
+	if len(args) == 0 {
+		return errors.New(strings.TrimSpace(usage))
+	}
+	switch args[0] {
+	case "serve":
+		return serve(args[1:], stdout, stderr)
+	case "migrate":
+		return migrate(args[1:], stdout, stderr)
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usage)
+		return nil
+	}
+	return errors.New(strings.TrimSpace(usage))
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func openStore(ctx context.Context, url string) (*pgxpool.Pool, *garage.Store, error) {
+	if url == "" {
+		return nil, nil, errors.New("--database-url or $FREEBEAMER_GARAGE_DATABASE_URL is required")
+	}
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := garage.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	return pool, garage.NewStore(pool), nil
+}
+
+func serve(args []string, stdout, stderr io.Writer) error {
+	set := flag.NewFlagSet("serve", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	addr := set.String("addr", ":8080", "address to listen on")
+	internalAddr := set.String("internal-addr", ":8081", "address for the service-to-service API (never publish it)")
+	dbURL := set.String("database-url", os.Getenv("FREEBEAMER_GARAGE_DATABASE_URL"), "PostgreSQL connection URL")
+	jwksURL := set.String("accounts-jwks-url", envOr("FREEBEAMER_ACCOUNTS_JWKS_URL", "http://freebeamer-accounts:8080/.well-known/jwks.json"), "accounts public keys")
+	internalToken := set.String("internal-token", os.Getenv("FREEBEAMER_INTERNAL_TOKEN"), "shared secret for the service-to-service API")
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	pool, store, err := openStore(ctx, *dbURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	server, err := garage.NewServer(garage.Config{Store: store, Verifier: token.NewRemoteVerifier(*jwksURL), InternalToken: *internalToken})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "freebeamer-garage: listening on %s (tokens from %s)\n", *addr, *jwksURL)
+	if *internalToken != "" {
+		fmt.Fprintf(stdout, "freebeamer-garage: internal API on %s\n", *internalAddr)
+	}
+	if err := server.Serve(ctx, *addr, *internalAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func migrate(args []string, stdout, stderr io.Writer) error {
+	set := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	dbURL := set.String("database-url", os.Getenv("FREEBEAMER_GARAGE_DATABASE_URL"), "PostgreSQL connection URL")
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	pool, _, err := openStore(context.Background(), *dbURL)
+	if err != nil {
+		return err
+	}
+	pool.Close()
+	fmt.Fprintln(stdout, "freebeamer-garage: schema up to date")
+	return nil
+}
+
+func createGarage(args []string, stdout, stderr io.Writer) error {
+	set := flag.NewFlagSet("garage create", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	name := set.String("name", "", "garage name")
+	ownerEmail := set.String("owner-email", "", "email of the existing account that will own the garage")
+	address := set.String("address", "", "postal address")
+	phone := set.String("phone", "", "phone number")
+	dbURL := set.String("database-url", os.Getenv("FREEBEAMER_GARAGE_DATABASE_URL"), "PostgreSQL connection URL")
+	accountsURL := set.String("accounts-internal-url", envOr("FREEBEAMER_ACCOUNTS_INTERNAL_URL", "http://freebeamer-accounts:8081"), "accounts internal API")
+	internalToken := set.String("internal-token", os.Getenv("FREEBEAMER_INTERNAL_TOKEN"), "shared secret for the service-to-service API")
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	if *ownerEmail == "" || *internalToken == "" {
+		return errors.New("garage create: --owner-email and --internal-token (or $FREEBEAMER_INTERNAL_TOKEN) are required")
+	}
+	ctx := context.Background()
+	pool, store, err := openStore(ctx, *dbURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	accounts := garage.NewAccountsClient(*accountsURL, *internalToken)
+	g, err := store.CreateGarage(ctx, garage.GarageDetails{Name: *name, Address: *address, Phone: *phone}, func(id uuid.UUID) (uuid.UUID, error) {
+		return accounts.MakeOwner(ctx, id, *ownerEmail)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "created garage %s (%s); %s is its owner\n", g.ID, g.Name, *ownerEmail)
+	return nil
+}

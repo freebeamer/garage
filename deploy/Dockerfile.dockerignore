@@ -1,0 +1,11 @@
+# The build context is the workspace root; send only the two modules.
+*
+!accounts/go.mod
+!accounts/go.sum
+!accounts/accounts
+!accounts/pkg
+!garage/go.mod
+!garage/go.sum
+!garage/garage
+!garage/cmd
+**/*_test.go
