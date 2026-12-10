@@ -54,7 +54,9 @@ so the desktop and phone apps need only this server's address.
 freebeamer-vehicles federation-key create) and --federation-garage-id
 ($FREEBEAMER_FEDERATION_GARAGE_ID) publish this server's identity for vehicle
 history transfers with other garages; they need --public-garage-url and
---public-vehicles-url.
+--public-vehicles-url. --federation-key-endorsements ($FREEBEAMER_FEDERATION_KEY_ENDORSEMENTS)
+lists the endorsements "freebeamer-vehicles federation-key rotate" printed, comma-separated,
+so other servers follow key rotations on their own.
 `
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -120,6 +122,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	set.StringVar(&services.Relay, "public-relay-url", services.Relay, "public URL of the relay")
 	fedKey := set.String("federation-public-key", os.Getenv("FREEBEAMER_FEDERATION_PUBLIC_KEY"), "server key for history transfers (base64)")
 	fedGarage := set.String("federation-garage-id", os.Getenv("FREEBEAMER_FEDERATION_GARAGE_ID"), "the garage this server federates for")
+	fedEndorsements := set.String("federation-key-endorsements", os.Getenv("FREEBEAMER_FEDERATION_KEY_ENDORSEMENTS"), "key rotation endorsements, comma-separated")
 	if err := set.Parse(args); err != nil {
 		return err
 	}
@@ -130,7 +133,11 @@ func serve(args []string, stdout, stderr io.Writer) error {
 		if kerr != nil || len(pub) != ed25519.PublicKeySize || gerr != nil {
 			return errors.New("--federation-public-key (a base64 Ed25519 public key) and --federation-garage-id go together")
 		}
-		federation = &garage.Federation{GarageID: gid, PublicKey: pub}
+		endorsements, err := garage.ParseEndorsements(*fedEndorsements)
+		if err != nil {
+			return err
+		}
+		federation = &garage.Federation{GarageID: gid, PublicKey: pub, Endorsements: endorsements}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

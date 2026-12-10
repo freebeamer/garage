@@ -26,6 +26,9 @@ services:
       # Both empty: not published.
       FREEBEAMER_FEDERATION_PUBLIC_KEY: ${FREEBEAMER_FEDERATION_PUBLIC_KEY:-}
       FREEBEAMER_FEDERATION_GARAGE_ID: ${FREEBEAMER_FEDERATION_GARAGE_ID:-}
+      # After rotating the key: the endorsements "federation-key rotate"
+      # printed, comma-separated, oldest first.
+      FREEBEAMER_FEDERATION_KEY_ENDORSEMENTS: ${FREEBEAMER_FEDERATION_KEY_ENDORSEMENTS:-}
     networks:
       - freebeamer
     ports:

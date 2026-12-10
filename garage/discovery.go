@@ -38,6 +38,40 @@ type Federation struct {
 	// and incoming-transfers setting are published.
 	GarageID  uuid.UUID
 	PublicKey ed25519.PublicKey
+	// Endorsements of each new key by the one before, from key
+	// rotations ("freebeamer-vehicles federation-key rotate"); peers
+	// follow them from the key they pinned.
+	Endorsements []Endorsement
+}
+
+// Endorsement is published as is; peers check its signature.
+type Endorsement struct {
+	KeyID     string `json:"key_id"`
+	PublicKey string `json:"ed25519_public_key"`
+	By        string `json:"by"`
+	Signature string `json:"signature"`
+}
+
+// ParseEndorsements reads the comma-separated key_id:public_key:by:signature
+// form "federation-key rotate" prints.
+func ParseEndorsements(s string) ([]Endorsement, error) {
+	var list []Endorsement
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item == "" {
+			continue
+		}
+		p := strings.Split(item, ":")
+		if len(p) != 4 {
+			return nil, fmt.Errorf("garage: endorsement %q is not key_id:public_key:by:signature", item)
+		}
+		pub, err := base64.StdEncoding.DecodeString(p[1])
+		sig, serr := base64.StdEncoding.DecodeString(p[3])
+		if err != nil || len(pub) != ed25519.PublicKeySize || KeyID(pub) != p[0] || serr != nil || len(sig) != ed25519.SignatureSize || len(p[2]) != 16 {
+			return nil, fmt.Errorf("garage: endorsement of key %q is malformed", p[0])
+		}
+		list = append(list, Endorsement{KeyID: p[0], PublicKey: p[1], By: p[2], Signature: p[3]})
+	}
+	return list, nil
 }
 
 // KeyID names a server key: the first 16 hex digits of the SHA-256 of
@@ -58,6 +92,7 @@ type Discovery struct {
 	FederationAPI string         `json:"federation_api,omitempty"`
 	Transfers     string         `json:"transfers,omitempty"` // accepting | disabled
 	Keys          []DiscoveryKey `json:"keys,omitempty"`
+	Endorsements  []Endorsement  `json:"endorsements,omitempty"`
 }
 
 type DiscoveryKey struct {
@@ -118,6 +153,7 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 			doc.Transfers = "accepting"
 		}
 		doc.Keys = []DiscoveryKey{{ID: KeyID(f.PublicKey), PublicKey: base64.StdEncoding.EncodeToString(f.PublicKey)}}
+		doc.Endorsements = f.Endorsements
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAge))
