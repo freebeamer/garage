@@ -30,6 +30,8 @@ const usage = `freebeamer-garage: FreeBeamer garages, settings and paired device
 Usage:
   freebeamer-garage serve [--addr HOST:PORT] [--internal-addr HOST:PORT] [--database-url URL]
                           [--accounts-jwks-url URL] [--internal-token TOKEN]
+                          [--public-auth-url URL] [--public-accounts-url URL] [--public-garage-url URL]
+                          [--public-vehicles-url URL] [--public-relay-url URL]
   freebeamer-garage migrate [--database-url URL]
   freebeamer-garage garage create --name NAME --owner-id TUNER_ID [--address TEXT] [--phone TEXT]
                                   [--database-url URL] [--accounts-internal-url URL] [--internal-token TOKEN]
@@ -41,6 +43,9 @@ accounts service's internal API.
 --database-url defaults to $FREEBEAMER_GARAGE_DATABASE_URL.
 --internal-token defaults to $FREEBEAMER_INTERNAL_TOKEN.
 --accounts-jwks-url defaults to $FREEBEAMER_ACCOUNTS_JWKS_URL, then http://freebeamer-accounts:8080/.well-known/jwks.json.
+--public-*-url default to $FREEBEAMER_PUBLIC_AUTH_URL, …_ACCOUNTS_URL, …_GARAGE_URL,
+…_VEHICLES_URL and …_RELAY_URL. They are published at GET /.well-known/freebeamer
+so the desktop and phone apps need only this server's address.
 --accounts-internal-url defaults to $FREEBEAMER_ACCOUNTS_INTERNAL_URL, then http://freebeamer-accounts:8081.
 `
 
@@ -93,6 +98,18 @@ func serve(args []string, stdout, stderr io.Writer) error {
 	dbURL := set.String("database-url", os.Getenv("FREEBEAMER_GARAGE_DATABASE_URL"), "PostgreSQL connection URL")
 	jwksURL := set.String("accounts-jwks-url", envOr("FREEBEAMER_ACCOUNTS_JWKS_URL", "http://freebeamer-accounts:8080/.well-known/jwks.json"), "accounts public keys")
 	internalToken := set.String("internal-token", os.Getenv("FREEBEAMER_INTERNAL_TOKEN"), "shared secret for the service-to-service API")
+	services := garage.Services{
+		Auth:     os.Getenv("FREEBEAMER_PUBLIC_AUTH_URL"),
+		Accounts: os.Getenv("FREEBEAMER_PUBLIC_ACCOUNTS_URL"),
+		Garage:   os.Getenv("FREEBEAMER_PUBLIC_GARAGE_URL"),
+		Vehicles: os.Getenv("FREEBEAMER_PUBLIC_VEHICLES_URL"),
+		Relay:    os.Getenv("FREEBEAMER_PUBLIC_RELAY_URL"),
+	}
+	set.StringVar(&services.Auth, "public-auth-url", services.Auth, "public URL of auth, for /.well-known/freebeamer")
+	set.StringVar(&services.Accounts, "public-accounts-url", services.Accounts, "public URL of accounts")
+	set.StringVar(&services.Garage, "public-garage-url", services.Garage, "public URL of this service")
+	set.StringVar(&services.Vehicles, "public-vehicles-url", services.Vehicles, "public URL of vehicles")
+	set.StringVar(&services.Relay, "public-relay-url", services.Relay, "public URL of the relay")
 	if err := set.Parse(args); err != nil {
 		return err
 	}
@@ -103,7 +120,7 @@ func serve(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer pool.Close()
-	server, err := garage.NewServer(garage.Config{Store: store, Verifier: token.NewRemoteVerifier(*jwksURL), InternalToken: *internalToken})
+	server, err := garage.NewServer(garage.Config{Store: store, Verifier: token.NewRemoteVerifier(*jwksURL), InternalToken: *internalToken, Services: services})
 	if err != nil {
 		return err
 	}
